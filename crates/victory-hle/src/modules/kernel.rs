@@ -438,6 +438,134 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }
 
+/// Where the title's own threads run (`VICTORY_TITLE_AFFINITY`).
+///
+/// The title pins its threads with `SetThreadGroupAffinity`, built from
+/// what `GetLogicalProcessorInformation` says of the PC: one thread to one
+/// core, as on the console's eight alike cores. On a processor with two kinds
+/// (an i5-14400F: six fast cores with two threads each, four slow ones) a
+/// pin is kept even where its core is busy with our own threads (which ask
+/// for the fast cores too) and another stands idle, and a thread pinned to a
+/// slow core stays there, however much a frame waits for it. Windows 10 has
+/// no hardware hints to place threads by. Our threads' own placement is
+/// `VICTORY_FAST_CORES` (`victory-gpu`'s `cores.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placement {
+    /// `as-set` or `0`: the title's pins, as it sets them (the default where
+    /// all cores are alike).
+    AsSet,
+    /// `fast` or `1`: no pin; the fast cores asked for, a preference the
+    /// system keeps unless none of them is free (the default where the
+    /// processor has slow cores).
+    Fast,
+    /// `free`: no pin and no preference: the system places them.
+    Free,
+}
+
+fn placement(value: Option<&str>, slow_cores: bool) -> Placement {
+    match value.map(str::trim) {
+        Some("as-set" | "0") => Placement::AsSet,
+        Some("fast" | "1") => Placement::Fast,
+        Some("free") => Placement::Free,
+        _ if slow_cores => Placement::Fast,
+        _ => Placement::AsSet,
+    }
+}
+
+fn title_placement() -> Placement {
+    static PLACEMENT: std::sync::OnceLock<Placement> = std::sync::OnceLock::new();
+    *PLACEMENT.get_or_init(|| {
+        let value = std::env::var("VICTORY_TITLE_AFFINITY").ok();
+        let slow_cores = victory_gpu::has_slow_cores();
+        let chosen = placement(value.as_deref(), slow_cores);
+        tracing::info!(
+            ?chosen,
+            slow_cores,
+            "the title's thread pins (VICTORY_TITLE_AFFINITY=as-set: as the title sets them)"
+        );
+        chosen
+    })
+}
+
+type GroupAffinity = windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
+
+/// What the title asked of each thread (by thread id) whose pin was not
+/// kept, given back by [`GetThreadGroupAffinity`]: the title reads its pins
+/// back, and must see its own.
+fn asked_pins() -> &'static std::sync::Mutex<std::collections::HashMap<u32, (usize, u16)>> {
+    static ASKED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, (usize, u16)>>> =
+        std::sync::OnceLock::new();
+    ASKED.get_or_init(Default::default)
+}
+
+/// Each pin the title asks for, in the log once (the first 64 of them).
+fn note_pin(mask: usize, group: u16) {
+    static SEEN: std::sync::Mutex<Vec<(usize, u16)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() < 64 && !seen.contains(&(mask, group)) {
+        seen.push((mask, group));
+        tracing::info!(mask = %format!("{mask:#x}"), group, "the title pins a thread");
+    }
+}
+
+/// [`Placement`].
+pub extern "system" fn SetThreadGroupAffinity(
+    thread: *mut c_void,
+    new: *const GroupAffinity,
+    previous: *mut GroupAffinity,
+) -> i32 {
+    use windows_sys::Win32::System::Threading::{GetThreadGroupAffinity as host_get, GetThreadId, SetThreadGroupAffinity as host_set};
+    let chosen = title_placement();
+    if chosen == Placement::AsSet || new.is_null() {
+        // SAFETY: the title's own arguments, to the host API of the same name.
+        return unsafe { host_set(thread, new, previous) };
+    }
+    // SAFETY: the title passes a GROUP_AFFINITY.
+    let asked = unsafe { *new };
+    note_pin(asked.Mask, asked.Group);
+    // SAFETY: the title passes a thread handle.
+    let id = unsafe { GetThreadId(thread) };
+    let mut pins = asked_pins().lock().unwrap_or_else(|e| e.into_inner());
+    if !previous.is_null() {
+        match pins.get(&id) {
+            Some(&(mask, group)) => {
+                // SAFETY: the title passes room for a GROUP_AFFINITY.
+                unsafe { *previous = GroupAffinity { Mask: mask, Group: group, Reserved: [0; 3] } };
+            }
+            // SAFETY: as above.
+            None => unsafe {
+                host_get(thread, previous);
+            },
+        }
+    }
+    if id != 0 {
+        pins.insert(id, (asked.Mask, asked.Group));
+    }
+    drop(pins);
+    if chosen == Placement::Fast {
+        victory_gpu::prefer_fast_cores(thread);
+    }
+    1
+}
+
+/// [`SetThreadGroupAffinity`]: a thread whose pin was not kept reads back
+/// the one the title asked for.
+pub extern "system" fn GetThreadGroupAffinity(thread: *mut c_void, affinity: *mut GroupAffinity) -> i32 {
+    use windows_sys::Win32::System::Threading::{GetThreadGroupAffinity as host_get, GetThreadId};
+    if title_placement() != Placement::AsSet && !affinity.is_null() {
+        // SAFETY: the title passes a thread handle.
+        let id = unsafe { GetThreadId(thread) };
+        let pins = asked_pins().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(mask, group)) = pins.get(&id) {
+            // SAFETY: the title passes room for a GROUP_AFFINITY.
+            unsafe { *affinity = GroupAffinity { Mask: mask, Group: group, Reserved: [0; 3] } };
+            return 1;
+        }
+    }
+    // SAFETY: the title's own arguments, to the host API of the same name.
+    unsafe { host_get(thread, affinity) }
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -446,6 +574,7 @@ pub(crate) fn module() -> HleModule {
             "kernelbase.dll",
             "api-ms-win-core-libraryloader-*",
             "api-ms-win-core-processthreads-*",
+            "api-ms-win-core-processtopology-*",
             "api-ms-win-core-debug-*",
             "api-ms-win-core-errorhandling-*",
             "api-ms-win-crt-runtime-*",
@@ -473,6 +602,8 @@ pub(crate) fn module() -> HleModule {
             hle_export!(TerminateProcess),
             hle_export!(SetUnhandledExceptionFilter),
             hle_export!(SetThreadPriority),
+            hle_export!(SetThreadGroupAffinity),
+            hle_export!(GetThreadGroupAffinity),
         ],
     }
 }
@@ -700,6 +831,41 @@ mod tests {
             assert_eq!(SetThreadPriority(thread, -15), 1);
             // SAFETY: as above.
             assert_eq!(unsafe { GetThreadPriority(thread) }, -1);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn title_pins_are_dropped_by_default_only_where_there_are_slow_cores() {
+        assert_eq!(placement(None, true), Placement::Fast);
+        assert_eq!(placement(None, false), Placement::AsSet);
+        assert_eq!(placement(Some("as-set"), true), Placement::AsSet);
+        assert_eq!(placement(Some(" 0 "), true), Placement::AsSet);
+        assert_eq!(placement(Some("fast"), false), Placement::Fast);
+        assert_eq!(placement(Some("free"), true), Placement::Free);
+        assert_eq!(placement(Some("nonsense"), false), Placement::AsSet);
+    }
+
+    /// Kept or not, a pin reads back as the title set it.
+    #[test]
+    fn a_title_thread_reads_back_its_own_pin() {
+        use windows_sys::Win32::System::Threading::GetCurrentThread;
+        std::thread::spawn(|| {
+            // SAFETY: this thread's own pseudo handle.
+            let thread = unsafe { GetCurrentThread() };
+            let mut before = GroupAffinity { Mask: 0, Group: 0, Reserved: [0; 3] };
+            assert_eq!(GetThreadGroupAffinity(thread, &mut before), 1);
+            let asked = GroupAffinity { Mask: 0b1, Group: 0, Reserved: [0; 3] };
+            let mut previous = GroupAffinity { Mask: 0, Group: 0, Reserved: [0; 3] };
+            assert_eq!(SetThreadGroupAffinity(thread, &asked, &mut previous), 1);
+            assert_eq!(previous.Mask, before.Mask);
+            let mut now = GroupAffinity { Mask: 0, Group: 0, Reserved: [0; 3] };
+            assert_eq!(GetThreadGroupAffinity(thread, &mut now), 1);
+            assert_eq!((now.Mask, now.Group), (0b1, 0));
+            let again = GroupAffinity { Mask: 0b10, Group: 0, Reserved: [0; 3] };
+            assert_eq!(SetThreadGroupAffinity(thread, &again, &mut previous), 1);
+            assert_eq!(previous.Mask, 0b1);
         })
         .join()
         .unwrap();

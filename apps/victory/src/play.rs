@@ -191,6 +191,10 @@ pub(crate) struct Play {
     /// F1 menu's "PRELOAD SHADERS" does): a while, maybe long.
     #[arg(long)]
     pub(crate) preload: bool,
+    /// As `--preload`, with this start's settings, and stop there: the title
+    /// is not started (a preload left to run while the PC is not played on).
+    #[arg(long)]
+    pub(crate) preload_only: bool,
 }
 
 /// What a preload is, said before it begins.
@@ -207,7 +211,8 @@ pub(crate) fn explain_preload() {
 
 /// Runs `victory preload` over the title's folder with this start's settings
 /// (the translations depend on them), then lets the start go on, whatever came of it.
-pub(crate) fn preload(exe: &Path) {
+pub(crate) fn preload(exe: &Path, then_play: bool) {
+    let next = if then_play { " Starting the game." } else { "" };
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let began = std::time::Instant::now();
     let done = std::env::current_exe().and_then(|program| {
@@ -220,9 +225,9 @@ pub(crate) fn preload(exe: &Path) {
     });
     let minutes = began.elapsed().as_secs_f64() / 60.0;
     match done {
-        Ok(s) if s.success() => println!("Shaders preloaded in {minutes:.1} min. Starting the game."),
-        Ok(s) => println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept. Starting the game."),
-        Err(e) => println!("The preload did not start ({e}). Starting the game."),
+        Ok(s) if s.success() => println!("Shaders preloaded in {minutes:.1} min.{next}"),
+        Ok(s) => println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept.{next}"),
+        Err(e) => println!("The preload did not start ({e}).{next}"),
     }
 }
 
@@ -993,6 +998,7 @@ mod tests {
             fps: 1000,
             more: Vec::new(),
             preload: false,
+            preload_only: false,
         }
     }
 

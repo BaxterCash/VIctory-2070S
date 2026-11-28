@@ -127,6 +127,29 @@ From the command line, for a start without F1's file:
   In the first minutes of the run above up to 187 draws a frame were dropped
   for want of a pipeline, and single frames took up to 330 ms.
 
+## Processors with E-cores (Intel 12th to 14th gen), above all on Windows 10
+
+- **The title's own thread pins** (`VICTORY_TITLE_AFFINITY`): the title pins
+  each of its threads to one core with `SetThreadGroupAffinity`, built from
+  what `GetLogicalProcessorInformation` says of the PC, as on the console's
+  eight alike cores. Passed through, a pin holds even where its core is busy
+  with the layer's own threads and another is idle, and a thread pinned to an
+  E-core stays there. Where the processor has E-cores the pins are now not
+  kept: those threads ask for the P-cores instead, as a preference the system
+  keeps unless none is free (`fast`, the default there). `as-set` (or `0`)
+  keeps the title's pins as before, `free` lets Windows place them with no
+  preference. The title reads its pins back as it set them either way. The
+  log says once what was chosen (`the title's thread pins ... chosen=Fast`)
+  and each pin the title asked for (`the title pins a thread mask=...`).
+  Not measured in the game yet: compare a run with
+  `VICTORY_TITLE_AFFINITY=as-set` in `victory-settings.txt` against one without.
+- **`victory play --preload-only`** (`Preload-Tuned.cmd`): the preload of
+  `--preload`, with the same settings as a start, and then it stops, without
+  the title. Run it from the folder you play from.
+- **`scripts\fps-report.ps1`**: the newest run's frame rate (median, worst
+  tenth), CPU against GPU time a frame, and draws dropped for want of a
+  pipeline, from its log.
+
 ## Windows
 
 - **Page file: let Windows manage it.** The process commits about 20 GB. With

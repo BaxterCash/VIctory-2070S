@@ -108,6 +108,8 @@ mod watch;
 mod texback;
 
 #[cfg(windows)]
+pub use cores::{has_slow_cores, prefer_fast_cores};
+#[cfg(windows)]
 pub use host::on_failure;
 /// Reserves the address space for memory shaders read by address; call it
 /// first thing, before the process's other allocations can fill [4 GiB, 2^37).

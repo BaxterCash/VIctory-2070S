@@ -38,6 +38,37 @@ fn fast_of(sets: &[(u32, u8)]) -> Vec<u32> {
     if fast.len() == sets.len() { Vec::new() } else { fast }
 }
 
+/// The fast cores' set ids (empty where all cores are alike) and how many
+/// sets there are, looked up once.
+fn fast() -> &'static (Vec<u32>, usize) {
+    static FAST: std::sync::OnceLock<(Vec<u32>, usize)> = std::sync::OnceLock::new();
+    FAST.get_or_init(|| {
+        let sets = cpu_sets();
+        (fast_of(&sets), sets.len())
+    })
+}
+
+/// Whether the processor has two kinds of cores (an Intel 12th to 14th gen
+/// with E-cores, for one).
+pub fn has_slow_cores() -> bool {
+    !fast().0.is_empty()
+}
+
+/// Asks the system to run `thread` (any thread, the title's included) on the
+/// fast cores, as a preference: where none of them is free it still runs on
+/// a slow one. `false` where all cores are alike or the system said no.
+// The handle is only passed on: the system checks it (a bad one is an error, not a read).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn prefer_fast_cores(thread: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    use windows_sys::Win32::System::Threading::SetThreadSelectedCpuSets;
+    let (fast, _) = fast();
+    if fast.is_empty() {
+        return false;
+    }
+    // SAFETY: a thread handle the caller holds, and a list of the system's own set ids.
+    unsafe { SetThreadSelectedCpuSets(thread, fast.as_ptr(), fast.len() as u32) != 0 }
+}
+
 /// `VICTORY_FAST_CORES`: 0: no thread asks; 1: the threads a frame waits for
 /// one by one; 2 (the default): the threads they share their work with too;
 /// 3: those that work beside the rest as well (lists translated, descriptors
@@ -93,11 +124,7 @@ fn ask(what: &str, from: u32) {
     if stage() < from {
         return;
     }
-    static FAST: std::sync::OnceLock<(Vec<u32>, usize)> = std::sync::OnceLock::new();
-    let (fast, of) = FAST.get_or_init(|| {
-        let sets = cpu_sets();
-        (fast_of(&sets), sets.len())
-    });
+    let (fast, of) = fast();
     // All alike (or nothing known): nothing to ask for.
     if fast.is_empty() {
         return;
