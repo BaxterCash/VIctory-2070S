@@ -449,25 +449,29 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
 /// slow core stays there, however much a frame waits for it. Windows 10 has
 /// no hardware hints to place threads by. Our threads' own placement is
 /// `VICTORY_FAST_CORES` (`victory-gpu`'s `cores.rs`).
+///
+/// Measured on an i5-14400F (Windows 10, RTX 4060, Series S at 540p, frame
+/// generation 2x, standing in the world, medians of 150 s, 2026-11-28):
+/// as set 20.0 fps, `fast` 17.5 and 18.3 (two runs). The frame waits for our
+/// submitting thread, which asks for the fast cores itself; the title's
+/// threads asking for them too took them from it. So the pins are kept
+/// unless asked otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Placement {
-    /// `as-set` or `0`: the title's pins, as it sets them (the default where
-    /// all cores are alike).
+    /// `as-set` or `0`: the title's pins, as it sets them (the default).
     AsSet,
     /// `fast` or `1`: no pin; the fast cores asked for, a preference the
-    /// system keeps unless none of them is free (the default where the
-    /// processor has slow cores).
+    /// system keeps unless none of them is free (only where the processor
+    /// has slow cores; elsewhere as `free`).
     Fast,
     /// `free`: no pin and no preference: the system places them.
     Free,
 }
 
-fn placement(value: Option<&str>, slow_cores: bool) -> Placement {
+fn placement(value: Option<&str>) -> Placement {
     match value.map(str::trim) {
-        Some("as-set" | "0") => Placement::AsSet,
         Some("fast" | "1") => Placement::Fast,
         Some("free") => Placement::Free,
-        _ if slow_cores => Placement::Fast,
         _ => Placement::AsSet,
     }
 }
@@ -477,11 +481,11 @@ fn title_placement() -> Placement {
     *PLACEMENT.get_or_init(|| {
         let value = std::env::var("VICTORY_TITLE_AFFINITY").ok();
         let slow_cores = victory_gpu::has_slow_cores();
-        let chosen = placement(value.as_deref(), slow_cores);
+        let chosen = placement(value.as_deref());
         tracing::info!(
             ?chosen,
             slow_cores,
-            "the title's thread pins (VICTORY_TITLE_AFFINITY=as-set: as the title sets them)"
+            "the title's thread pins (VICTORY_TITLE_AFFINITY=fast or free: not kept)"
         );
         chosen
     })
@@ -837,14 +841,14 @@ mod tests {
     }
 
     #[test]
-    fn title_pins_are_dropped_by_default_only_where_there_are_slow_cores() {
-        assert_eq!(placement(None, true), Placement::Fast);
-        assert_eq!(placement(None, false), Placement::AsSet);
-        assert_eq!(placement(Some("as-set"), true), Placement::AsSet);
-        assert_eq!(placement(Some(" 0 "), true), Placement::AsSet);
-        assert_eq!(placement(Some("fast"), false), Placement::Fast);
-        assert_eq!(placement(Some("free"), true), Placement::Free);
-        assert_eq!(placement(Some("nonsense"), false), Placement::AsSet);
+    fn title_pins_are_kept_unless_asked_otherwise() {
+        assert_eq!(placement(None), Placement::AsSet);
+        assert_eq!(placement(Some("as-set")), Placement::AsSet);
+        assert_eq!(placement(Some(" 0 ")), Placement::AsSet);
+        assert_eq!(placement(Some("fast")), Placement::Fast);
+        assert_eq!(placement(Some("1")), Placement::Fast);
+        assert_eq!(placement(Some("free")), Placement::Free);
+        assert_eq!(placement(Some("nonsense")), Placement::AsSet);
     }
 
     /// Kept or not, a pin reads back as the title set it.

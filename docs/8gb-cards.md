@@ -131,18 +131,14 @@ From the command line, for a start without F1's file:
 
 - **The title's own thread pins** (`VICTORY_TITLE_AFFINITY`): the title pins
   each of its threads to one core with `SetThreadGroupAffinity`, built from
-  what `GetLogicalProcessorInformation` says of the PC, as on the console's
-  eight alike cores. Passed through, a pin holds even where its core is busy
-  with the layer's own threads and another is idle, and a thread pinned to an
-  E-core stays there. Where the processor has E-cores the pins are now not
-  kept: those threads ask for the P-cores instead, as a preference the system
-  keeps unless none is free (`fast`, the default there). `as-set` (or `0`)
-  keeps the title's pins as before, `free` lets Windows place them with no
-  preference. The title reads its pins back as it set them either way. The
-  log says once what was chosen (`the title's thread pins ... chosen=Fast`)
-  and each pin the title asked for (`the title pins a thread mask=...`).
-  Not measured in the game yet: compare a run with
-  `VICTORY_TITLE_AFFINITY=as-set` in `victory-settings.txt` against one without.
+  what `GetLogicalProcessorInformation` says of the PC. `fast` drops the pins
+  and has those threads ask for the P-cores instead; `free` lets Windows place
+  them; `as-set` (the default) keeps them, as before. The title reads its pins
+  back as it set them either way, and the log names each pin it asked for.
+  **Measured, and kept as set:** on the i5-14400F (standing in the world,
+  medians of 150 s) as set 20.0 fps, `fast` 18.3 and 17.5. The frame waits for
+  the layer's submitting thread, which asks for the P-cores itself; the
+  title's threads asking for them too took them from it.
 - **`victory play --preload-only`** (`Preload-Tuned.cmd`): the preload of
   `--preload`, with the same settings as a start, and then it stops, without
   the title. Run it from the folder you play from.
@@ -170,7 +166,29 @@ From the command line, for a start without F1's file:
   `VICTORY_UNDER_THREADS=8`, `VICTORY_LAND_THREADS=6`, as
   `scripts\play-gta6-framegen.ps1` sets them (measured there on an RTX 4070
   SUPER: heavy scenes +22-29 %); `victory play` itself does not, so they go
-  into `victory-settings.txt`. Not measured on this PC yet.
+  into `victory-settings.txt`. On the i5-14400F standing still: 18.3 fps with
+  them, 18.6 without (within the noise); the best run (20.0) had them.
+
+## Compute programs written for the console's 64-lane waves, on NVIDIA
+
+NVIDIA runs waves of 32 lanes and refuses `WaveSize(64)`. A console wave64
+compute program whose cross-lane code does not fit any exact form was dropped:
+its dispatches never ran. As a last resort (`VICTORY_WAVE_LAST_RESORT`, on;
+`0`: dropped as before) such a program now takes the wave-wide branches
+(`widen`, as the hand-checked digest list already did) for any group of whole
+console waves: a group of one console wave meets at group barriers every
+thread reaches, a group of several meets per console wave with bounded waits.
+Only programs that translated in no other way change.
+
+Measured over the title's 26,177 programs (build 1.0.2.1, 32-lane host): the
+same 25,760 emitted byte for byte as before, 20 more compute programs emitted,
+all 2,675 compute programs validated by `dxil.dll` and made into pipelines by
+the NVIDIA driver (`victory translate --list --validate --pipelines`). The 20:
+projected decal trails (tyre and liquid trails, 9), particles emitted from
+models (7), the water's volumetric light (2) and hair shadow masks (2). Still
+not translating: two programs of 1024 threads whose LDS is the whole 32 KiB
+(no dword left for the two host waves of a console wave to meet in), and five
+with a descriptor read only as data.
 - **`scripts\fps-report.ps1`**: the newest run's frame rate (median, worst
   tenth), CPU against GPU time a frame, and draws dropped for want of a
   pipeline, from its log.

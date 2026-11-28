@@ -772,6 +772,31 @@ fn emit_once(
                 }
             }
         }
+        // Last of all, where every form above failed and the program would be dropped: the
+        // wave-wide branches ([`widen`]) for any group of whole console waves, as for the
+        // digest list. Only programs that translate in no other way change. A group of one
+        // console wave takes each widened branch together, so its group barriers are met by
+        // every thread; a group of several meets per console wave with bounded waits
+        // (`lower::with_pair_meetings`, 4f49709: a partner that never comes costs wrong
+        // values, not a hung card). The barrier form's device loss (ae23bdb, 2026-11-24) was
+        // of programs that had translated in another form before. On an RTX 4060 (32-lane
+        // waves, game build 1.0.2.1) 18 of the 20 wave64 compute programs that did not
+        // translate do so this way (16 in groups of 64, 2 of 512); the two of 1024 still do
+        // not (their LDS is the whole 32 KiB). `VICTORY_WAVE_LAST_RESORT=0`: dropped, as before.
+        let last_resort = !wide_on
+            && wide_option.as_ref().is_none_or(|v| v != "0")
+            && std::env::var_os("VICTORY_WAVE_LAST_RESORT").is_none_or(|v| v != "0");
+        if last_resort {
+            let deep = form("without skips, scalars followed (last resort)", ir::without_skips(p, true));
+            let bases = [deep.as_ref().map(|f| &f.0), forms[1].1.as_ref().map(|f| &f.0), forms[0].1.as_ref().map(|f| &f.0), Some(p)];
+            for base in bases.into_iter().flatten() {
+                let again = widen(c, native, base, why, false, true);
+                report("wave-wide branches (last resort)", &again);
+                if done(&again) {
+                    return again.map(|(shader, _)| shader);
+                }
+            }
+        }
     }
     // SCC of a mask operation joined with a scalar test behind a per-lane skip (the 32-lane
     // trace programs): right once the wave takes that skip together ([`widen`]; the
