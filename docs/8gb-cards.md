@@ -146,6 +146,31 @@ From the command line, for a start without F1's file:
 - **`victory play --preload-only`** (`Preload-Tuned.cmd`): the preload of
   `--preload`, with the same settings as a start, and then it stops, without
   the title. Run it from the folder you play from.
+- **A start preloads by itself first** when it needs to: `play` asks
+  `victory warm --status` (with the start's settings) and preloads before the
+  title when the shaders are not all translated for this build, settings and
+  driver, when a pipeline earlier runs drew with is not made, or when more
+  than a fiftieth of all known pipelines (at least 200) are not. Otherwise it
+  says how many are made and goes on. `VICTORY_AUTO_PRELOAD=0` in
+  `victory-settings.txt`: never. On an RTX 4060 with an i5-14400F
+  (2026-11-28) the title's runs knew 88,576 pipelines, 2,809 of them drawn
+  with; the preload made about 1,000 a minute on 16 processes, so the first
+  one is about 90 minutes, once per build or driver.
+- **Preloads use every logical core** (`VICTORY_PRELOAD_JOBS` still wins):
+  the processes that make pipelines run at idle priority, so the rest of the
+  PC goes first.
+- **A preload skips translating every shader again** when it was done for
+  the same build, settings and driver (`preload-shaders.txt` in the cache's
+  `pipelines`), and **pipelines that came out with no host pipeline** (left
+  out on purpose by `VICTORY_LEAVE_OUT`, `VICTORY_WATER_LIGHT`,
+  `VICTORY_BVH_BUILDER`, `VICTORY_RT_RESOLVE` or `VICTORY_ACTIVATE_RAYS`,
+  refused, or not translating) are noted under those switches
+  (`warm-none.txt`): not tried by every preload again, not counted as missing.
+- **Worker pools for 16 logical CPUs**: `VICTORY_THIN_THREADS=12`,
+  `VICTORY_UNDER_THREADS=8`, `VICTORY_LAND_THREADS=6`, as
+  `scripts\play-gta6-framegen.ps1` sets them (measured there on an RTX 4070
+  SUPER: heavy scenes +22-29 %); `victory play` itself does not, so they go
+  into `victory-settings.txt`. Not measured on this PC yet.
 - **`scripts\fps-report.ps1`**: the newest run's frame rate (median, worst
   tenth), CPU against GPU time a frame, and draws dropped for want of a
   pipeline, from its log.

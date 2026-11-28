@@ -291,6 +291,10 @@ enum Command {
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
+        /// Only say what a preload would do here (for the launcher): one line,
+        /// `status known= done= bad= left= shaders=`.
+        #[arg(long)]
+        status: bool,
     },
     /// Preload: `shaders` and then `warm` over the title's folder, and the
     /// pipelines a run makes while it loads stored in the pipeline library
@@ -426,7 +430,20 @@ fn main() -> Result<()> {
                 play::preload(&ready.exe, false);
                 return Ok(());
             }
+            if options.preload_check {
+                match play::preload_wanted() {
+                    Some(why) => println!("This start would preload first: {why}."),
+                    None => println!("This start would go straight into the game."),
+                }
+                return Ok(());
+            }
             if preload {
+                play::preload(&ready.exe, true);
+            } else if let Some(why) = play::preload_wanted() {
+                println!();
+                println!("Preloading shaders before the game starts: {why}.");
+                println!("The game then starts by itself. Closed early, the next start goes on from there");
+                println!("(VICTORY_AUTO_PRELOAD=0 in victory-settings.txt: start without it).");
                 play::preload(&ready.exe, true);
             }
             victory_core::logging::init("info");
@@ -484,7 +501,9 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { status: true, .. } => warm::status(),
+        #[cfg(windows)]
+        Command::Warm { jobs, limit, again, used, these, .. } => warm::run(jobs, limit, again, used, these),
         #[cfg(windows)]
         Command::Preload { paths, jobs } => {
             // The launcher and the F1 menu's restart pass it as a switch.
@@ -495,8 +514,19 @@ fn main() -> Result<()> {
                 println!("Preloading on {n} threads at a time (VICTORY_PRELOAD_JOBS / --jobs).");
             }
             play::explain_preload();
-            translate::precompile(paths, jobs)?;
+            // Every shader translated once per translator, settings and driver: an earlier
+            // preload's, kept in the cache, is not walked again (a new shader is translated
+            // when a pipeline needs it, as before).
+            if warm::shaders_done().unwrap_or(false) {
+                println!("Step 1 of 3, translating the title's shaders: done before, skipped.");
+            } else {
+                println!("Step 1 of 3: translating every shader of the title.");
+                translate::precompile(paths, jobs)?;
+                warm::mark_shaders_done()?;
+            }
+            println!("Step 2 of 3: making the pipelines earlier runs used, for the driver's cache.");
             warm::run(jobs, None, false, false, None)?;
+            println!("Step 3 of 3: storing the loading-time pipelines in the library the game starts with.");
             warm::into_library(jobs)
         }
         #[cfg(windows)]

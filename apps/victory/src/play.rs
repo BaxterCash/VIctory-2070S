@@ -195,6 +195,10 @@ pub(crate) struct Play {
     /// is not started (a preload left to run while the PC is not played on).
     #[arg(long)]
     pub(crate) preload_only: bool,
+    /// Only say whether this start would preload first, and why; nothing is
+    /// made and the title is not started.
+    #[arg(long, hide = true)]
+    pub(crate) preload_check: bool,
 }
 
 /// What a preload is, said before it begins.
@@ -216,12 +220,21 @@ pub(crate) fn preload(exe: &Path, then_play: bool) {
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let began = std::time::Instant::now();
     let done = std::env::current_exe().and_then(|program| {
-        std::process::Command::new(program)
+        let mut command = std::process::Command::new(program);
+        command
             .arg("preload")
             .arg(&folder)
             // Its own lines in this window; the start's log is the title's.
-            .env_remove("VICTORY_LOG_FILE")
-            .status()
+            .env_remove("VICTORY_LOG_FILE");
+        // Every logical core (the preload's own default leaves a third of them free, for
+        // a preload beside other work): its player waits for it, and the processes that
+        // make the pipelines run at idle priority, so what else runs on the PC goes first.
+        // `VICTORY_PRELOAD_JOBS` in victory-settings.txt: that many.
+        if std::env::var_os("VICTORY_PRELOAD_JOBS").is_none() {
+            let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+            command.env("VICTORY_PRELOAD_JOBS", cores.to_string());
+        }
+        command.status()
     });
     let minutes = began.elapsed().as_secs_f64() / 60.0;
     match done {
@@ -229,6 +242,89 @@ pub(crate) fn preload(exe: &Path, then_play: bool) {
         Ok(s) => println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept.{next}"),
         Err(e) => println!("The preload did not start ({e}).{next}"),
     }
+}
+
+/// What `victory warm --status` says ([`preload_wanted`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Status {
+    known: usize,
+    done: usize,
+    left: usize,
+    /// Of `left`, those earlier runs drew with.
+    early_left: usize,
+    shaders: bool,
+}
+
+fn parse_status(out: &str) -> Option<Status> {
+    let line = out.lines().find_map(|l| l.trim().strip_prefix("status "))?;
+    let mut s = Status::default();
+    for word in line.split_whitespace() {
+        let (name, value) = word.split_once('=')?;
+        match name {
+            "known" => s.known = value.parse().ok()?,
+            "done" => s.done = value.parse().ok()?,
+            "left" => s.left = value.parse().ok()?,
+            "early_left" => s.early_left = value.parse().ok()?,
+            "shaders" => s.shaders = value == "1",
+            _ => {}
+        }
+    }
+    Some(s)
+}
+
+/// Why a start preloads first, if it does: the shaders of this build,
+/// settings and driver not all translated yet, a pipeline earlier runs drew
+/// with not made for it, or more of all the title made than a start can pass
+/// over (a fiftieth of them, at least 200: those few are made while playing,
+/// as before). Of the 88,576 an RTX 4060's runs knew (2026-11-28), 2,809 were
+/// drawn with: those come first in a preload.
+fn wanted(s: &Status) -> Option<String> {
+    if !s.shaders {
+        return Some("the game's shaders are not all translated yet for this build, its settings and the driver".into());
+    }
+    if s.early_left > 0 {
+        return Some(format!("{} pipelines earlier runs drew with are not made yet for this build and driver", s.early_left));
+    }
+    let allowed = (s.known / 50).max(200);
+    (s.left > allowed).then(|| {
+        format!("{} of the {} pipelines earlier runs used are not made yet for this build, its settings and the driver", s.left, s.known)
+    })
+}
+
+/// Whether this start preloads before the title starts, and why: asked of
+/// `victory warm --status` with this start's settings (the translations and
+/// pipelines depend on them). Things that are missing from the picture and
+/// stutter while shaders are made are the price of not doing it.
+/// `VICTORY_AUTO_PRELOAD=0` (in `victory-settings.txt`, or `--set`): never.
+pub(crate) fn preload_wanted() -> Option<String> {
+    if std::env::var_os("VICTORY_AUTO_PRELOAD").is_some_and(|v| v == "0") {
+        return None;
+    }
+    println!("Checking whether the shaders are preloaded...");
+    let out = std::env::current_exe().and_then(|program| {
+        std::process::Command::new(program)
+            .args(["warm", "--status"])
+            .env_remove("VICTORY_LOG_FILE")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+    });
+    let status = match out {
+        Ok(out) if out.status.success() => parse_status(&String::from_utf8_lossy(&out.stdout)),
+        _ => None,
+    };
+    let Some(status) = status else {
+        println!("Could not tell (the check did not run); starting without a preload.");
+        return None;
+    };
+    let why = wanted(&status);
+    if why.is_none() {
+        println!(
+            "Shaders preloaded: {} of {} known pipelines made ({} new ones get made while playing).",
+            status.done, status.known, status.left
+        );
+    }
+    why
 }
 
 /// `%LOCALAPPDATA%\victory`, or the folder `VICTORY_HOME` names.
@@ -999,7 +1095,35 @@ mod tests {
             more: Vec::new(),
             preload: false,
             preload_only: false,
+            preload_check: false,
         }
+    }
+
+    #[test]
+    fn the_warm_status_line_is_read_among_the_log_lines() {
+        let out = "2026-11-28T13:35:32Z  INFO victory_gpu::host: host D3D12 device ready\n\
+                   status known=88000 done=87500 bad=12 none=0 left=488 early_left=3 shaders=1\n";
+        assert_eq!(
+            parse_status(out),
+            Some(Status { known: 88_000, done: 87_500, left: 488, early_left: 3, shaders: true })
+        );
+        assert_eq!(parse_status("no such line"), None);
+        assert_eq!(parse_status("status known=x"), None);
+    }
+
+    #[test]
+    fn a_start_preloads_first_only_when_much_is_missing() {
+        let s = |known, left, shaders| Status { known, done: known - left, left, early_left: 0, shaders };
+        // Shaders never translated for this build: always.
+        assert!(wanted(&s(0, 0, false)).is_some());
+        // One that earlier runs drew with: always.
+        assert!(wanted(&Status { early_left: 1, ..s(88_000, 1, true) }).is_some());
+        // A first run's handful, or a fiftieth of many: made while playing.
+        assert!(wanted(&s(150, 150, true)).is_none());
+        assert!(wanted(&s(88_000, 1_700, true)).is_none());
+        // More than that: first.
+        assert!(wanted(&s(88_000, 1_800, true)).is_some());
+        assert!(wanted(&s(5_000, 201, true)).is_some());
     }
 
     #[test]

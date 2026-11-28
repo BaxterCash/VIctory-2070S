@@ -26,6 +26,123 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+/// What the pipelines made here are made for (the driver keeps them by
+/// program path and card: made by another copy of this program, or on the
+/// other card of a PC with two, a pipeline is not made for this one;
+/// v2026.11.27.8 made them all on an RTX 5060 Ti while the runs played on the
+/// RTX 5070 beside it: black parts in the picture where the 5070 had not made
+/// a pipeline yet), and the card's name. Opens the host, as a run does.
+fn fingerprint() -> (String, String) {
+    let program = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let card = victory_shader::emit::host::hardware_adapter().map(|(_, name, _)| name).unwrap_or_default();
+    let mut h = blake3::Hasher::new();
+    h.update(known::fingerprint().as_bytes());
+    h.update(program.as_bytes());
+    h.update(card.as_bytes());
+    (h.finalize().to_hex()[..16].to_owned(), card)
+}
+
+/// The file `preload` notes in that its first step, every shader of the
+/// title translated, was done for a [`fingerprint`].
+const SHADERS_DONE: &str = "preload-shaders.txt";
+
+/// Whether the title's shaders were all translated for this [`fingerprint`].
+pub fn shaders_done() -> Result<bool> {
+    let dir = folder()?;
+    victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
+    let (fingerprint, _) = fingerprint();
+    let listed = std::fs::read_to_string(dir.join(SHADERS_DONE)).unwrap_or_default();
+    Ok(listed.lines().any(|l| l.trim() == fingerprint))
+}
+
+/// Notes that the title's shaders were all translated ([`shaders_done`]).
+pub fn mark_shaders_done() -> Result<()> {
+    let dir = folder()?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
+    let (fingerprint, _) = fingerprint();
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(SHADERS_DONE))?;
+    writeln!(file, "{fingerprint}")?;
+    Ok(())
+}
+
+/// The switches that leave pipelines out on purpose (`left_out` in
+/// `victory-gpu`'s `pipeline/make.rs`): a pipeline made with no host pipeline
+/// under them is made again only under others.
+const LEFT_OUT_SWITCHES: [&str; 5] =
+    ["VICTORY_LEAVE_OUT", "VICTORY_WATER_LIGHT", "VICTORY_BVH_BUILDER", "VICTORY_RT_RESOLVE", "VICTORY_ACTIVATE_RAYS"];
+
+/// The pipelines that came out with no host pipeline (left out on purpose,
+/// refused, a shader that does not translate), by [`none_key`]: not made
+/// again by every preload, and not counted as missing by `--status`.
+const NONE_FILE: &str = "warm-none.txt";
+
+/// What a pipeline without a host pipeline was made under: the
+/// [`fingerprint`] and the [`LEFT_OUT_SWITCHES`] as they are now.
+fn none_key(fingerprint: &str) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(fingerprint.as_bytes());
+    for name in LEFT_OUT_SWITCHES {
+        h.update(name.as_bytes());
+        h.update(b"=");
+        if let Some(value) = std::env::var_os(name) {
+            h.update(value.as_encoded_bytes());
+        }
+        h.update(&[0]);
+    }
+    h.finalize().to_hex()[..16].to_owned()
+}
+
+/// The keys made for `fingerprint` before, from `warm-done.txt`'s text.
+fn made_before<'a>(listed: &'a str, fingerprint: &str) -> HashSet<&'a str> {
+    listed
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(of, _)| *of == fingerprint)
+        .map(|(_, key)| key)
+        .collect()
+}
+
+/// `victory warm --status`: one line for the launcher to read, with what a
+/// preload would do for this program, card, driver and settings:
+/// `status known=<n> done=<n> bad=<n> none=<n> left=<n> early_left=<n> shaders=<0|1>`
+/// (`early_left`: of those left, the ones earlier runs drew with).
+pub fn status() -> Result<()> {
+    let dir = folder()?;
+    victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
+    let (fingerprint, _) = fingerprint();
+    let keys = known::keys(&dir);
+    let listed = std::fs::read_to_string(dir.join("warm-done.txt")).unwrap_or_default();
+    let done = made_before(&listed, &fingerprint);
+    let none_listed = std::fs::read_to_string(dir.join(NONE_FILE)).unwrap_or_default();
+    let none = made_before(&none_listed, &none_key(&fingerprint));
+    let bad = std::fs::read_to_string(dir.join("warm-bad.txt")).unwrap_or_default();
+    let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
+    let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
+    let early: HashSet<&str> = early.lines().collect();
+    let left: Vec<&str> = keys
+        .iter()
+        .map(String::as_str)
+        .filter(|k| !done.contains(k) && !none.contains(k) && !bad.contains(k))
+        .collect();
+    let shaders = std::fs::read_to_string(dir.join(SHADERS_DONE)).unwrap_or_default();
+    let shaders = shaders.lines().any(|l| l.trim() == fingerprint);
+    println!(
+        "status known={} done={} bad={} none={} left={} early_left={} shaders={}",
+        keys.len(),
+        keys.iter().filter(|k| done.contains(k.as_str())).count(),
+        bad.len(),
+        keys.iter().filter(|k| none.contains(k.as_str())).count(),
+        left.len(),
+        left.iter().filter(|k| early.contains(*k)).count(),
+        u8::from(shaders)
+    );
+    // Without what a run's end does, as `make`: nothing was made to save, and the host's
+    // threads took 19 s to end (of a check of 25 s, while a preload ran beside it).
+    let _ = std::io::stdout().flush();
+    std::process::exit(0)
+}
+
 pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
@@ -35,42 +152,24 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     // (A first preload on a PC no run has written pipelines down on yet: none known.)
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
-    // The driver keeps what is made here by program path and card: made by
-    // another copy of this program, or on the other card of a PC with two, a
-    // pipeline is not made for this one (v2026.11.27.8 made them all on an RTX
-    // 5060 Ti while the runs played on the RTX 5070 beside it: black parts in
-    // the picture where the 5070 had not made a pipeline yet).
-    let fingerprint = {
-        let program = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let card = victory_shader::emit::host::hardware_adapter().map(|(_, name, _)| name).unwrap_or_default();
-        let mut h = blake3::Hasher::new();
-        h.update(known::fingerprint().as_bytes());
-        h.update(program.as_bytes());
-        h.update(card.as_bytes());
-        (h.finalize().to_hex()[..16].to_owned(), card)
-    };
-    let (fingerprint, card) = fingerprint;
+    let (fingerprint, card) = fingerprint();
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
     let keys = known::keys(&dir);
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
-    let mut done: HashSet<&str> = HashSet::new();
-    for line in listed.lines() {
-        if let Some((of, key)) = line.split_once(' ')
-            && of == fingerprint
-        {
-            done.insert(key);
-        }
-    }
+    let done = made_before(&listed, &fingerprint);
     let bad = std::fs::read_to_string(&bad_file).unwrap_or_default();
     let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
+    let none_of = none_key(&fingerprint);
+    let none_listed = std::fs::read_to_string(dir.join(NONE_FILE)).unwrap_or_default();
+    let none = made_before(&none_listed, &none_of);
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
     // Those earlier runs drew with first, the others in no order (by key).
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
-            (again || !done.contains(key)) && !bad.contains(key) && (!used || early.contains(key))
+            (again || (!done.contains(key) && !none.contains(key))) && !bad.contains(key) && (!used || early.contains(key))
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
@@ -91,6 +190,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
     let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
+    let none_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join(NONE_FILE))?);
     std::thread::scope(|s| {
         for _ in 0..jobs.min(chunks.len()) {
             s.spawn(|| {
@@ -106,16 +206,28 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                             state.1 += usize::from(!there);
                             let count = state.0.len();
                             if count.is_multiple_of(1000) {
-                                println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
+                                let seconds = began.elapsed().as_secs_f64();
+                                let left = all.len().saturating_sub(count) as f64 * seconds / count as f64;
+                                println!(
+                                    "{count} of {} pipelines ({:.0} %), {:.1} min so far, about {:.0} min left",
+                                    all.len(),
+                                    count as f64 * 100.0 / all.len().max(1) as f64,
+                                    seconds / 60.0,
+                                    (left / 60.0).ceil()
+                                );
                             }
                             drop(state);
                             // One with no host pipeline was left out (a
                             // pipeline the run's switches leave out, such as
                             // `CS_RaytracingResolve` without the structure
                             // builder) or refused: not done, so that a warm
-                            // with other switches still makes it.
+                            // with other switches still makes it; noted under
+                            // these switches, so that a warm with the same
+                            // ones does not try it again.
                             if there {
                                 let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
+                            } else {
+                                let _ = writeln!(lock(&none_out), "{none_of} {}", keys[n]);
                             }
                         });
                         rest = &rest[made.min(rest.len())..];
@@ -284,4 +396,24 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     // Without what a run's end does (nothing to save, the host's threads).
     let _ = out.flush();
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_was_made_for_this_fingerprint_counts() {
+        let listed = "aaaa k1\nbbbb k2\naaaa k3\nbroken line\n\naaaa";
+        let made = made_before(listed, "aaaa");
+        assert_eq!(made, HashSet::from(["k1", "k3"]));
+        assert!(made_before(listed, "cccc").is_empty());
+    }
+
+    #[test]
+    fn what_came_out_without_a_pipeline_is_kept_apart_from_what_was_made() {
+        assert_ne!(none_key("aaaa"), none_key("bbbb"));
+        assert_eq!(none_key("aaaa"), none_key("aaaa"));
+        assert_ne!(none_key("aaaa"), "aaaa");
+    }
 }
