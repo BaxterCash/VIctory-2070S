@@ -58,7 +58,8 @@ missing from the picture. Its own logs said why:
 | Change | What it does | Switch to undo it |
 |---|---|---|
 | **Shaders preloaded before the game starts** | Every start first checks, in a few seconds, whether this build's shaders and pipelines are made for your driver and settings. If they are not, it makes them first, the pipelines earlier runs drew with leading, on every CPU thread at idle priority, with progress and the time left shown. It continues where it stopped if closed. The few new pipelines a session finds are made while playing, as before. | `VICTORY_AUTO_PRELOAD=0` |
-| **The title's thread pins** | On a CPU with E-cores, the title's own threads are no longer pinned to single cores: they prefer the P-cores and spill over to E-cores only when no P-core is free. The title still reads back the pins it set. | `VICTORY_TITLE_AFFINITY=as-set` |
+| **Compute shaders that were dropped on NVIDIA** | Console compute programs written for 64-lane waves that no other form translates for NVIDIA's 32-lane waves now take the wave-wide branches as a last resort, instead of never running. 20 more of the title's programs run: projected decal trails (tyre and liquid trails), particles emitted from models, the water's volumetric light and hair shadow masks. Every other shader is translated byte for byte as before. | `VICTORY_WAVE_LAST_RESORT=0` |
+| **The title's thread pins** (opt-in) | `VICTORY_TITLE_AFFINITY=fast` drops the title's own one-core pins and has its threads prefer the P-cores of a CPU with E-cores; `free` lets Windows place them. Measured slower here (the layer's submitting thread needs those cores), so the pins are kept by default. | (default) |
 | **Memory for 8 GB cards** | Less room held back for render targets on Series S, the texture pool off at 8 GB or less (no wasted blocks), and optionally the largest level of very big textures left out so frame generation fits. | `VICTORY_CARD_ROOM_FOR_TARGETS_MB`, `VICTORY_TEXTURE_POOL=1` |
 | **A build for your own CPU** | `cargo build --profile native` with `-C target-cpu=native`: whole-program optimisation and AVX2, which the plain release build does not use. The release here is built for any AVX2 CPU. | (build `--release` instead) |
 | **Preload tools** | `victory play --preload-only` (`Preload-Tuned.cmd`) preloads with a start's settings and stops; repeat preloads skip work already done, and pipelines your settings leave out on purpose are no longer retried every time. | |
@@ -75,9 +76,18 @@ generation 2x.
 | | |
 |---|---|
 | Pipelines the title made in earlier runs | 88,576, of which 2,809 were drawn with |
-| First preload | about 1,000 pipelines a minute on 16 threads: about 90 minutes, once per build or graphics driver |
-| Later starts | straight into the game once the preload is done |
-| Frame rates | being measured; results will be added here |
+| First preload | about 1,000 pipelines a minute on 16 threads: 82 minutes, once per build or graphics driver |
+| Later starts | straight into the game once the preload is done (the check takes about 3 s) |
+| Frame rate, standing in the world | **20.0 rendered** a second (median of 150 s, worst tenth 19.4), so **about 40 shown** with frame generation |
+| Upstream's release on the same PC and spot | 18.1 rendered |
+| Pipelines compiled while playing, after the preload | none |
+| Shaders | 25,780 of the title's 26,177 programs translate (20 more than upstream); all compute programs validate with `dxil.dll` and compile in the NVIDIA driver |
+
+Where a frame goes: about 30 ms of each 50 ms is the layer preparing the console's command
+lists on the CPU, so a faster graphics card or a lower resolution changes little; a faster
+CPU does. About 600 draws a frame are the title's ray-tracing passes, left out on purpose,
+and about 260 belong to two programs that still do not translate (groups of 1024 threads
+whose LDS is the whole 32 KiB).
 
 Be realistic about frame rates. Upstream's own PC (RTX 5070, Ryzen 7 9800X3D) renders
 26 to 30 frames a second, and the title's own pace is 30. Others measured about 21
@@ -93,7 +103,8 @@ tracing (an estimate stands in), and the rest as upstream.
 **The easy way: one file, nothing to build**
 
 1. Download `victory.exe` from the
-   [latest release](https://github.com/zexulz/zexulz-port/releases/latest).
+   [latest release](https://github.com/zexulz/zexulz-port/releases/latest). (A release can
+   be behind `main`; its notes say what it has. Building it yourself, below, gives the newest.)
 2. Put it into the folder of **your own dump** of the title's Xbox Series build v1.0.2.1,
    next to `game_scarlett_master.exe`.
 3. Double-click it. Windows may say the publisher is unknown (the file is not signed):
@@ -187,7 +198,8 @@ and the rest of the set-up by hand are in
 |---|---|---|
 | `VICTORY_AUTO_PRELOAD` | on | `0`: a start never preloads by itself |
 | `VICTORY_PRELOAD_JOBS` | every logical core | processes and threads of a preload |
-| `VICTORY_TITLE_AFFINITY` | `fast` with E-cores, else `as-set` | the title's thread pins: `fast` (P-core preference), `free` (Windows decides), `as-set` (as the title sets them) |
+| `VICTORY_TITLE_AFFINITY` | `as-set` | the title's thread pins: `as-set` (as the title sets them), `fast` (P-core preference), `free` (Windows decides) |
+| `VICTORY_WAVE_LAST_RESORT` | on | `0`: console wave64 compute programs with no other 32-lane form are dropped again |
 | `VICTORY_TEXTURE_SKIP_LEVELS`, `VICTORY_TEXTURE_SKIP_MIN` | off | leave out the largest level(s) of block-compressed textures of at least that size |
 | `VICTORY_TEXTURE_POOL` | off at 8 GB or less | the 64 MiB texture blocks |
 | `VICTORY_CARD_ROOM_FOR_TARGETS_MB` | 1,536 on Series S | room kept for render targets not made yet |
