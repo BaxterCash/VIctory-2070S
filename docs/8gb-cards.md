@@ -11,7 +11,7 @@ budget of 7.0 to 7.3 GB of the 8.
 |---|---|---|---|
 | Room kept for render targets not made yet | 3,072 MiB, on Series S never given back | Series S 1,536 MiB, Series X 3,072 MiB, never more than three tenths of the budget; given back once the targets settle, as before | `VICTORY_CARD_ROOM_FOR_TARGETS_MB` |
 | Texture pool (64 MiB blocks) | on | off at a budget of 8 GiB or less, on above | `VICTORY_TEXTURE_POOL=1` / `0` |
-| Frame generation shown on an 8 GB card | nothing said | a warning in the log at the start | |
+| Frame generation shown on an 8 GB card | nothing said | a warning in the log at the start, unless texture levels are left out for it (below) | |
 
 The first two give back up to 2.4 GB of the card. The numbers behind them,
 from one RTX 4060 run (Series S, DLSS Performance, frame generation 2x, i5-14400F,
@@ -29,8 +29,7 @@ the texture queue's room: 6309 MB in use - 823 MB free in texture blocks
   3,072 MiB, so it never was. With 1,536 MiB it goes once the world's targets
   have not grown for 20 seconds (`VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS`), and
   before the world (652 MB of targets in the runs `resource.rs` cites) it is
-  still kept. The same
-  finding, and 1,536 as the value that works, are in
+  still kept. The same finding, and 1,536 as the value that works, are in
   [#196](https://github.com/trustno1-coder/VIctory-NVIDIA/pull/196); the
   three-tenths cap for Series X is from
   [#730](https://github.com/trustno1-coder/VIctory-NVIDIA/pull/730).
@@ -53,27 +52,80 @@ room kept for render targets not made yet ... mb=1536 budget_mb=7101 series_s=tr
 
 and, in the world, `0 MB kept for render targets` once the targets settle.
 
-## Settings to use (F1)
+## Settings for the most frames
 
-| F1 | Value | Why |
-|---|---|---|
-| CONSOLE | SERIES S | 1280x720 inside, 1920x1080 out: the title's own memory sizes for a console with less memory |
-| DLSS | PERFORMANCE (540p) | the least the card renders; QUALITY (720p) for a sharper picture once it runs evenly |
-| FRAME GENERATION | OFF | 1.5 to 2 GB of the card. In the run above the rendered rate was 10 to 20 a second, below what frame generation keeps pace with: Streamline reset its frame timer 135 times |
-| FPS cap | 30 | the title's own; 60 asks the title for twice its frame rate on a PC that does not reach 30 |
+Both start from the F1 menu (CONSOLE, DLSS, FRAME GENERATION, the frame rate
+cap). The other lines go into `%LOCALAPPDATA%\victory\victory-settings.txt`
+beside what F1 saved: every `VICTORY_...` line there that is not a
+`VICTORY_MENU_...` one is applied as a switch at every start.
 
-The same from the command line:
+### Most frames shown: frame generation with smaller big textures
 
-```powershell
-.\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe' --series-s --dlss performance --no-framegen-ready --fps 30
+What [#196](https://github.com/trustno1-coder/VIctory-NVIDIA/pull/196) found
+best on an RTX 4060 (its run J: 21.4 rendered a second median, twice that
+shown, 5.7 GB flat, no errors, every texture in):
+
+```
+VICTORY_MENU_CONSOLE=series-s
+VICTORY_MENU_DLSS=performance
+VICTORY_MENU_S_RES=540
+VICTORY_MENU_FRAMEGEN=2
+VICTORY_MENU_FPS=60
+VICTORY_TEXTURE_SKIP_LEVELS=1
+VICTORY_TEXTURE_SKIP_MIN=2048
+VICTORY_TEXTURE_ROOM_PERCENT=82
+VICTORY_WINDOWS_BAR_MB=1024
+VICTORY_PLACED_ORDER=1
 ```
 
-What F1 saved (`%LOCALAPPDATA%\victory\victory-settings.txt`) goes over the
-command line at every start: set the values there, or delete the file.
+- `VICTORY_TEXTURE_SKIP_LEVELS=1` with `..._SKIP_MIN=2048` leaves the largest
+  level out of the host copies of block-compressed textures of 2048 texels
+  and more (a quarter of their memory; the next level is shown, the picture
+  a little softer up close). This is what makes room for frame generation:
+  without it the same card ran out at 2 to 13 minutes (#196 runs C to E).
+- `VICTORY_WINDOWS_BAR_MB=1024`: up to 1 GiB of the title's windows lie in the
+  card's memory and the CPU writes them through the resizable BAR: no copy to
+  send each frame (`shadow.rs`: a frame of 32 ms instead of 36; #196 run B:
+  +13 % median with DLSS Performance). Needs resizable BAR on and a system
+  and driver with GPU upload heaps; without them the log says
+  `card memory the CPU maps supported=false` and nothing changes.
+- `VICTORY_PLACED_ORDER=1`: a submission is no longer held 40 to 60 ms for a
+  small copy written at its place in a list (run n19).
+- The cap is of rendered frames: 60 never binds at 20 to 30 rendered, and
+  lets lighter places go faster. 30 is the title's own.
 
-Frame generation can work on 8 GB, but only with more of the card given up
-elsewhere: #196's best run (21 rendered, 42 shown) also left the largest level
-out of big textures (`VICTORY_TEXTURE_SKIP_LEVELS`, not in this branch).
+Frame generation adds about a rendered frame of latency (Reflex is on with
+it), and starts over after a frame of more than 100 ms (Streamline's own
+limit: 146 times in the run above, at 10 to 20 rendered a second).
+
+### Lowest latency: no frame generation
+
+The same without `VICTORY_MENU_FRAMEGEN=2` (F1: FRAME GENERATION OFF), and
+without the three `VICTORY_TEXTURE_...` lines, which only make room for frame
+generation: sharper textures, 20 to 23 frames a second rendered (#196 runs
+A, B, F, H).
+
+From the command line, for a start without F1's file:
+
+```powershell
+.\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe' --series-s --dlss performance --no-framegen-ready --fps 60
+```
+
+## A build for this PC, and its pipelines made ahead
+
+- **`-Build native`** (`scripts\play-foxhound.ps1 -Exe ... -Build native`,
+  from #730): whole-program optimisation and the CPU's own instructions
+  (AVX2, FMA, BMI2 on an Intel 12th to 14th gen; the plain release build uses
+  none past SSE2). On this card the frame waits on the CPU side: 24 to 32 ms
+  a frame preparing the lists against 2 to 19 on the card in the run above.
+  The exe runs only on such a CPU.
+- **Make the pipelines ahead once** (`victory preload`, or `-Preload` on a
+  start): every shader translated and every pipeline made before the game
+  starts, with the same switches (the translations depend on them) and from
+  the same folder (the driver keeps what it compiled per program path).
+  #196: 38.6 minutes once on a Ryzen 5 7600, no first-run stutter after it.
+  In the first minutes of the run above up to 187 draws a frame were dropped
+  for want of a pipeline, and single frames took up to 330 ms.
 
 ## Windows
 
@@ -83,14 +135,13 @@ out of big textures (`VICTORY_TEXTURE_SKIP_LEVELS`, not in this branch).
 - **Close what uses the card's memory**: browsers, Discord (or its hardware
   acceleration), animated wallpapers, recording overlays. In the run above
   other programs held about 850 MB of the card before the game started.
-- Hardware-accelerated GPU scheduling on (frame generation needs it; it does
-  no harm without).
+- Hardware-accelerated GPU scheduling on (frame generation needs it).
+- NVIDIA Control Panel: shader cache size *Unlimited* (the pipelines made
+  ahead are kept there), power management *Prefer maximum performance*.
 
 ## What to expect
 
-#196's runs without frame generation on an RTX 4060 (Ryzen 5 7600, 16 GB):
-a median of 19 to 23 frames a second rendered in the world (runs A, B, F, G,
-H). This branch's changes have unit tests; they have not been measured in
-the game yet, so a run's log is welcome. The first run of a
-new build stutters while pipelines are made ([foxhound's README](README-foxhound.md),
-*Warming up*).
+#196's runs on an RTX 4060 (Ryzen 5 7600, 16 GB): 20 to 23 frames a second
+rendered in the world without frame generation, about 21 rendered and 42
+shown with it as above. This branch's own changes have unit tests; they have
+not been measured in the game yet, so a run's log is welcome.

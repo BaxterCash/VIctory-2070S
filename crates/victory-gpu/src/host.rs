@@ -864,24 +864,27 @@ fn vram_budget_cap() -> Option<u64> {
 /// 2 GB of the card, which the texture queue otherwise fills; on an RTX
 /// 4060 the queue then stood 1.5 GB past its line while the rendered rate
 /// stayed at 10 to 20 a second, under what frame generation keeps pace with
-/// (Streamline reset its frame timer 135 times; 2026-11-28 run).
+/// (Streamline reset its frame timer 135 times; 2026-11-28 run). Not said
+/// with `VICTORY_TEXTURE_SKIP_LEVELS`, which makes the room for it.
 fn framegen_on_a_small_card(own: u64) {
     let times = std::env::var("VICTORY_FRAMEGEN_X").ok().and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0);
     let asked = crate::switch::on("VICTORY_FRAMEGEN") || crate::switch::on("VICTORY_FSR_FRAMEGEN");
-    if small_card_framegen(own, asked, times) {
+    let skipping = crate::resource::skip_levels().0 > 0;
+    if small_card_framegen(own, asked, times, skipping) {
         tracing::warn!(
             own_memory_mb = own >> 20,
             times,
-            "frame generation on a card with 8 GB or less: it takes 1.5 to 2 GB of the card's memory, and textures then wait for room (soft or missing textures, hitches); F1, FRAME GENERATION, OFF (docs/8gb-cards.md)"
+            "frame generation on a card with 8 GB or less: it takes 1.5 to 2 GB of the card's memory, and textures then wait for room (soft or missing textures, hitches); F1, FRAME GENERATION, OFF, or VICTORY_TEXTURE_SKIP_LEVELS=1 to make room (docs/8gb-cards.md)"
         );
     }
 }
 
 /// Whether [`framegen_on_a_small_card`] warns: frame generation asked with
 /// 2 or more frames shown a rendered one (0: ready but off), on a card with
-/// 8.5 GiB of its own memory or less (8 GB cards report 7,900 to 8,192 MB).
-fn small_card_framegen(own: u64, asked: bool, times: u32) -> bool {
-    asked && times >= 2 && own <= 17 << 29
+/// 8.5 GiB of its own memory or less (8 GB cards report 7,900 to 8,192 MB),
+/// and no texture levels left out (`skipping`) to make room for it.
+fn small_card_framegen(own: u64, asked: bool, times: u32, skipping: bool) -> bool {
+    asked && times >= 2 && !skipping && own <= 17 << 29
 }
 
 /// The host if it has been made (never makes it).
@@ -1130,16 +1133,17 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
-    /// Frame generation shown on an 8 GB card is said; made ready only, or
-    /// on a 12 GB card, it is not.
+    /// Frame generation shown on an 8 GB card is said; made ready only, on a
+    /// 12 GB card, or with texture levels left out for it, it is not.
     #[test]
     fn framegen_on_an_8_gb_card_is_said() {
         const MIB: u64 = 1 << 20;
-        assert!(super::small_card_framegen(7956 * MIB, true, 2));
-        assert!(super::small_card_framegen(8192 * MIB, true, 4));
-        assert!(!super::small_card_framegen(7956 * MIB, true, 0));
-        assert!(!super::small_card_framegen(7956 * MIB, false, 2));
-        assert!(!super::small_card_framegen(12_282 * MIB, true, 2));
+        assert!(super::small_card_framegen(7956 * MIB, true, 2, false));
+        assert!(super::small_card_framegen(8192 * MIB, true, 4, false));
+        assert!(!super::small_card_framegen(7956 * MIB, true, 0, false));
+        assert!(!super::small_card_framegen(7956 * MIB, false, 2, false));
+        assert!(!super::small_card_framegen(12_282 * MIB, true, 2, false));
+        assert!(!super::small_card_framegen(7956 * MIB, true, 2, true));
     }
 
     /// A list of ours is found by its name, with the debug layer's note or not.
