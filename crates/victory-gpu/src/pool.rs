@@ -85,9 +85,44 @@ fn now() -> u64 {
     crate::host::now_ms()
 }
 
+/// Whether textures are cut from blocks: `VICTORY_TEXTURE_POOL` (0: no;
+/// 1 or another value: yes), else (unset or `auto`) by the card ([`wanted`]).
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_POOL").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| {
+        let set = std::env::var("VICTORY_TEXTURE_POOL").ok();
+        let budget = crate::host::host_made().and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
+        let on = wanted(set.as_deref(), budget);
+        if set.as_deref().is_none_or(|v| v.trim().eq_ignore_ascii_case("auto")) {
+            tracing::info!(
+                on,
+                budget_mb = budget.map(|b| b >> 20),
+                "texture pool chosen by the card: off at a budget of 8 GiB or less (VICTORY_TEXTURE_POOL=1: on, 0: off)"
+            );
+        }
+        on
+    })
+}
+
+/// The card's budget up to which [`on`] leaves the pool off unless asked:
+/// 8 GB cards give a process 7.0 to 7.3 GB.
+const SMALL_CARD: u64 = 8 << 30;
+
+/// [`on`]'s choice for the switch's value `set` and the card's budget.
+///
+/// On an 8 GB card the budget, not the time an allocation takes, is what
+/// textures wait for, and the blocks' free parts are card memory no texture
+/// of another size can use: 823 MB of them through a whole run on an RTX
+/// 4060 (2026-11-28), 1.2 to 1.7 GB and a driver fault in run F of
+/// trustno1-coder/VIctory-NVIDIA#196, whose pool-off runs on the same card
+/// (H to J') had none of it, no fault and no frame rate lost. Larger cards
+/// keep the pool, as before; with no budget known it stays on.
+fn wanted(set: Option<&str>, budget: Option<u64>) -> bool {
+    match set.map(str::trim) {
+        Some("0") => false,
+        Some(v) if !v.eq_ignore_ascii_case("auto") => true,
+        _ => budget.is_none_or(|b| b > SMALL_CARD),
+    }
 }
 
 /// How many blocks of textures are made ahead, so that one has been there
@@ -931,6 +966,24 @@ mod tests {
         assert_eq!(spares(Some([100, 85, 0, 0]), true), SPARE);
         assert_eq!(spares(Some([100, 10, 0, 0]), false), SPARE);
         assert_eq!(spares(None, true), SPARE);
+    }
+
+    #[test]
+    fn the_pool_is_off_on_8_gb_cards_unless_asked() {
+        const MIB: u64 = 1 << 20;
+        // Unset or auto: by the card (an RTX 4060 gives 7,100 MB; a 12 GB card 10,600).
+        assert!(!wanted(None, Some(7100 * MIB)));
+        assert!(!wanted(Some("auto"), Some(7100 * MIB)));
+        assert!(!wanted(Some(" AUTO "), Some(8192 * MIB)));
+        assert!(wanted(None, Some(10_600 * MIB)));
+        assert!(wanted(Some("auto"), Some(8193 * MIB)));
+        // No budget known: on, as before.
+        assert!(wanted(None, None));
+        // The switch wins either way.
+        assert!(wanted(Some("1"), Some(7100 * MIB)));
+        assert!(!wanted(Some("0"), Some(22_000 * MIB)));
+        assert!(!wanted(Some(" 0 "), None));
+        assert!(wanted(Some("yes"), Some(7100 * MIB)));
     }
 
     #[test]

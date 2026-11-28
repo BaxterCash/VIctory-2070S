@@ -346,9 +346,13 @@ delete that file to go back to them. Full screen: start the game, then run
 If the menu works but loading a scene closes the game, see the
 [Windows memory troubleshooting guide](docs/windows-memory.md). It shows how
 to check memory on systems with 32 GB of RAM or GPUs with 8 GB of VRAM.
+On an 8 GB card (RTX 4060, 3070...), see [8 GB cards](docs/8gb-cards.md) for
+the settings to use and what the layer changes by itself there.
 
 ## How it works, and the findings
 
+- [docs/8gb-cards.md](docs/8gb-cards.md): 8 GB cards: the render target room
+  sized to the card, the texture pool off, settings to use.
 - [docs/README-foxhound.md](docs/README-foxhound.md): foxhound's own README
   (set-up by hand, warming up, its switches).
 - [docs/architecture.md](docs/architecture.md): the layer's parts.

@@ -29,7 +29,9 @@ and GPU memory readings so the effect can be checked.
 
 ## A starting profile for 8 GB GPUs
 
-Start with the Series S profile and frame generation disabled to keep the
+[8 GB cards](8gb-cards.md) has the settings to play with and what the layer
+now does by itself on such a card. For a first test of memory alone:
+start with the Series S profile and frame generation disabled to keep the
 initial test small. The following command uses the title's upscaler and a
 30 FPS cap. Check the startup log's `console` and `switches` line, since saved
 F1 preferences can override launcher options.

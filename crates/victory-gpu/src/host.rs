@@ -859,6 +859,31 @@ fn vram_budget_cap() -> Option<u64> {
     })
 }
 
+/// Said once at the start: frame generation shown (not only made ready) on
+/// a card with `own` bytes of its own memory, 8 GB or less. It takes 1.5 to
+/// 2 GB of the card, which the texture queue otherwise fills; on an RTX
+/// 4060 the queue then stood 1.5 GB past its line while the rendered rate
+/// stayed at 10 to 20 a second, under what frame generation keeps pace with
+/// (Streamline reset its frame timer 135 times; 2026-11-28 run).
+fn framegen_on_a_small_card(own: u64) {
+    let times = std::env::var("VICTORY_FRAMEGEN_X").ok().and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0);
+    let asked = crate::switch::on("VICTORY_FRAMEGEN") || crate::switch::on("VICTORY_FSR_FRAMEGEN");
+    if small_card_framegen(own, asked, times) {
+        tracing::warn!(
+            own_memory_mb = own >> 20,
+            times,
+            "frame generation on a card with 8 GB or less: it takes 1.5 to 2 GB of the card's memory, and textures then wait for room (soft or missing textures, hitches); F1, FRAME GENERATION, OFF (docs/8gb-cards.md)"
+        );
+    }
+}
+
+/// Whether [`framegen_on_a_small_card`] warns: frame generation asked with
+/// 2 or more frames shown a rendered one (0: ready but off), on a card with
+/// 8.5 GiB of its own memory or less (8 GB cards report 7,900 to 8,192 MB).
+fn small_card_framegen(own: u64, asked: bool, times: u32) -> bool {
+    asked && times >= 2 && own <= 17 << 29
+}
+
 /// The host if it has been made (never makes it).
 pub(crate) fn host_made() -> Option<&'static Host> {
     HOST.get().and_then(|h| h.as_ref())
@@ -943,6 +968,7 @@ fn create() -> anyhow::Result<Host> {
                     .is_ok()
             {
                 tracing::info!(adapter = %name, own_memory_mb = own >> 20, "host device on the card the monitor is on, else the one with the most memory of its own (VICTORY_ADAPTER names another)");
+                framegen_on_a_small_card(own);
             }
             if device.is_none() {
                 D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)
@@ -1104,6 +1130,18 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// Frame generation shown on an 8 GB card is said; made ready only, or
+    /// on a 12 GB card, it is not.
+    #[test]
+    fn framegen_on_an_8_gb_card_is_said() {
+        const MIB: u64 = 1 << 20;
+        assert!(super::small_card_framegen(7956 * MIB, true, 2));
+        assert!(super::small_card_framegen(8192 * MIB, true, 4));
+        assert!(!super::small_card_framegen(7956 * MIB, true, 0));
+        assert!(!super::small_card_framegen(7956 * MIB, false, 2));
+        assert!(!super::small_card_framegen(12_282 * MIB, true, 2));
+    }
+
     /// A list of ours is found by its name, with the debug layer's note or not.
     #[cfg(feature = "diagnostics")]
     #[test]

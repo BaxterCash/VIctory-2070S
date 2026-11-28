@@ -80,8 +80,8 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_WC_NO_BACK_MIN_KB", "1024"),
     // The title's page-mapping copies kept without Windows views
     ("VICTORY_SOFT_VIEWS", "copies"),
-    // Textures
-    ("VICTORY_TEXTURE_POOL", "1"),
+    // Textures (the pool by the card: off at a budget of 8 GiB or less)
+    ("VICTORY_TEXTURE_POOL", "auto"),
     ("VICTORY_RIPE_BLOCKS", "0"),
     ("VICTORY_TEXTURE_NO_WAIT", "1"),
     ("VICTORY_TEXTURE_CATCHUP", "0"),
