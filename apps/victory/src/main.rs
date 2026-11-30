@@ -431,11 +431,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             if options.preload_check {
-                match play::preload_wanted() {
-                    Some(why) => println!("This start would preload first: {why}."),
-                    None => println!("This start would go straight into the game."),
-                }
-                return Ok(());
+                return play::check_cache();
             }
             if preload {
                 play::preload(&ready.exe, true);

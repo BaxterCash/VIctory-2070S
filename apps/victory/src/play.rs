@@ -291,6 +291,27 @@ fn wanted(s: &Status) -> Option<String> {
     })
 }
 
+/// Strict read-only cache-status query using the effective settings from prepare.
+pub(crate) fn check_cache() -> Result<()> {
+    let program = std::env::current_exe().context("this program's own path")?;
+    let out = std::process::Command::new(program)
+        .args(["warm", "--status"])
+        .env_remove("VICTORY_LOG_FILE")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("running warm --status")?;
+    anyhow::ensure!(out.status.success(), "warm --status failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let status = parse_status(&stdout).context("missing or malformed pipeline status")?;
+    let line = stdout.lines().find(|l| l.trim().starts_with("status ")).context("missing status line")?;
+    println!("{}", line.trim());
+    match wanted(&status) {
+        Some(why) => println!("This start would preload first: {why}."),
+        None => println!("This start would go straight into the game."),
+    }
+    Ok(())
+}
+
 /// Whether this start preloads before the title starts, and why: asked of
 /// `victory warm --status` with this start's settings (the translations and
 /// pipelines depend on them). Things that are missing from the picture and

@@ -128,7 +128,7 @@ pub fn status() -> Result<()> {
     let shaders = std::fs::read_to_string(dir.join(SHADERS_DONE)).unwrap_or_default();
     let shaders = shaders.lines().any(|l| l.trim() == fingerprint);
     println!(
-        "status known={} done={} bad={} none={} left={} early_left={} shaders={}",
+        "status known={} done={} bad={} none={} left={} early_left={} shaders={} fingerprint={fingerprint}",
         keys.len(),
         keys.iter().filter(|k| done.contains(k.as_str())).count(),
         bad.len(),
